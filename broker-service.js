@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 const { hash } = require('./operation-journal');
 const { PrinterReservations, COMMANDS, publicReservation, problem, ttl } = require('./printer-reservations');
 const { COPY_KIND, RESOLUTION_TYPE, copyRecovery, closeCopyRecord } = require('./copy-recovery');
+const { recoverReceipt } = require('./receipt-recovery');
 
 const READS = new Set(['getStatusInfo', 'getParsedStatusInfo', 'getCashDrawerState', 'getSnapshot']);
 const RECEIPTS = new Set(['printReceipt', 'printAdvancedReceipt']);
@@ -98,7 +99,7 @@ class BrokerService {
       reservation: publicReservation(this.reservations.active()),
       diagnosticsOnly: this.config.diagnosticsOnly === true,
       posReservationRequired: this.config.requirePosReservation === true,
-      capabilities: { reservations: true, durableOperations: true, copyRecovery: true },
+      capabilities: { reservations: true, durableOperations: true, copyRecovery: true, receiptRecovery: true },
       onlineOperationsEnabled: this.config.onlineEnabled === true,
       branch_id: this.config.branchId || null, environment: this.config.environment || null,
       printer_unique_number: this.observedPrinterUniqueNumber };
@@ -272,6 +273,26 @@ class BrokerService {
     return this.exclusive(`review:${id}`, async () => {
       const record = this.journal.get(id);
       if (!record || record.kind === 'printer_reservation') throw problem('NOT_FOUND', 'Nieznana operacja.', 404);
+      // Re-reading a settled receipt is idempotent and never queries or prints.
+      if (record.kind === 'printAdvancedReceipt' && record.state !== 'unknown') return this.getOperation(id);
+      if (!this.journal.healthy) throw problem('REVIEW_REQUIRED', 'Dziennik brokera wymaga weryfikacji.');
+      if (record.kind === 'printAdvancedReceipt') {
+        const read = this.raw.getRecoverySnapshot || this.raw.getSnapshot;
+        const evidence = this.observe(await read.call(this.raw));
+        const decision = this.journal.blocked().some(blocked => blocked !== id)
+          ? { confirmed: false, code: 'OTHER_UNRESOLVED_OPERATION', reason: 'Inna operacja drukarki także wymaga wyjaśnienia. Potrzebna jest weryfikacja kierownika.' }
+          : recoverReceipt(record, evidence);
+        const receiptRecovery = { code: decision.code, reason: decision.reason };
+        const next = { ...record, reviewEvidence: evidence, receiptRecovery };
+        if (decision.confirmed) {
+          Object.assign(next, { state: 'fiscal_confirmed', after: evidence, error: undefined,
+            result: { ...record.result, success: true, receipt: decision.receipt },
+            reconciliation: { type: 'acknowledged_close_and_fresh_counters', previousError: record.error, at: new Date().toISOString() } });
+        }
+        // A successful HTTP response follows a durable write, including its audit.
+        this.journal.save(next);
+        return this.getOperation(id);
+      }
       // Evidence only. TRF alone cannot attribute a receipt to this operation.
       const evidence = await this.raw.getSnapshot();
       this.journal.save({ ...record, reviewEvidence: evidence,
