@@ -40,6 +40,12 @@ async function getSnapshot() {
     return { hardware, transaction, lastErrorCode, identity, status, counter, clock };
 }
 
+// Used only by explicit receipt verification. No fiscal or paper-feed command is replayed.
+async function getRecoverySnapshot() {
+    await transport.reconnectForRead();
+    return getSnapshot();
+}
+
 
 // === NOWA, KROKOWA IMPLEMENTACJA ZAAWANSOWANEGO PARAGONU ===
 
@@ -578,6 +584,7 @@ async function getStatusInfo() {
 
 return {
   getSnapshot,
+  getRecoverySnapshot,
   async printVoidDocument() {
     await clearState();
     await startTransaction();

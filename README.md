@@ -82,7 +82,7 @@ Oba endpointy paragonów przyjmują opcjonalny nagłówek `X-Operation-Id`. POS 
 | `GET /broker/status` | Zajętość, blokady dziennika i przypisanie stanowiska, bez USB |
 | `GET /device/diagnostics` | Odczyt urządzenia, bez drukowania; respektuje wyłączność |
 | `GET /operations/:id` | Trwały zapis operacji, bez USB |
-| `POST /operations/:id/reconcile` | Dodatkowy odczyt dowodów; nie zmienia `unknown` na sukces |
+| `POST /operations/:id/reconcile` | Świeży odczyt dowodów; może odzyskać potwierdzony fiskalnie paragon po timeoutcie, zgodnie z [procedurą odzyskiwania](docs/receipt-paper-recovery.md) |
 | `POST /operations/:id/close-failed-copy` | Zamyka wyłącznie nieudaną/niewysłaną próbę kopii po kontroli dowodów, bez druku |
 | `POST /operations/receipt` | Nowy kontrakt zlecenia, domyślnie wyłączony |
 | `POST /printer/reservations` | Sprawdza gotowość i rezerwuje dla ID/rodzaju polecenia, bez wydruku |

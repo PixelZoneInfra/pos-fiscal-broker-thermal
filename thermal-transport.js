@@ -8,7 +8,9 @@ class ThermalTransport {
     this.decoder = new Decoder();
     this.pending = null;
     this.fault = null;
+    this.reconnecting = false;
     port.on('data', chunk => {
+      if (this.reconnecting) return; // Discard the old session; flush it before any new read.
       try {
         const tokens = this.decoder.feed(chunk);
         // A second response without a second request is unsafe to attribute.
@@ -20,15 +22,39 @@ class ThermalTransport {
       } catch (error) { this.fail(error); }
     });
     port.on('error', error => this.fail(error));
-    port.on('close', () => this.fail(new Error('Port drukarki został zamknięty.')));
+    port.on('close', () => { if (!this.reconnecting) this.fail(new Error('Port drukarki został zamknięty.')); });
   }
 
   fail(error) {
     this.fault = error;
+    if (this.reconnecting) this.reconnectError = error;
     this.pending?.reject(error);
   }
 
+  async reconnectForRead() {
+    if (this.pending || this.reconnecting) throw new Error('Komunikacja z drukarką jest zajęta. Sprawdź stan ponownie po zakończeniu bieżącej czynności.');
+    if (!this.fault && this.port.isOpen) return;
+    this.reconnecting = true;
+    this.reconnectError = null;
+    const invoke = method => new Promise((resolve, reject) => {
+      if (typeof this.port[method] !== 'function') return reject(new Error('Sterownik portu nie obsługuje ponownego połączenia.'));
+      this.port[method](error => error ? reject(error) : resolve());
+    });
+    try {
+      if (this.port.isOpen) await invoke('close');
+      await invoke('open');
+      await invoke('flush');
+      if (this.reconnectError) throw this.reconnectError;
+      this.decoder = new Decoder();
+      this.fault = null;
+    } catch (error) {
+      this.fault = error;
+      throw error;
+    } finally { this.reconnecting = false; }
+  }
+
   exchange(command, match = null, timeoutMs = this.timeoutMs) {
+    if (this.reconnecting) return Promise.reject(new Error('Trwa ponowne połączenie z drukarką.'));
     if (this.fault) return Promise.reject(this.fault);
     if (!this.port.isOpen) return Promise.reject(new Error('Port drukarki nie jest otwarty.'));
     if (this.pending) return Promise.reject(new Error('Równoległe polecenie portu jest zabronione.'));
